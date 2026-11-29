@@ -87,7 +87,7 @@ export class PitArm extends Entity {
     this._grabLock = Math.max(0, this._grabLock - dt);
     this._audioCd = Math.max(0, this._audioCd - dt);
 
-    if (ctx.noclip) {
+    if (ctx.noclip || (this.world.levelId ?? 0) !== 0) {
       this.reach = Math.max(0, this.reach - dt * 2);
       this.root.visible = this.reach > 0.02;
       return;
@@ -164,6 +164,7 @@ export class PitArm extends Entity {
       this.bus.emit('pit-reach', {
         position: { x: lipX + nx * crawl, y: 0.2, z: lipZ + nz * crawl },
         intensity: t,
+        pocketKey: `${pocket.x.toFixed(2)},${pocket.z.toFixed(2)}`,
       });
     }
 

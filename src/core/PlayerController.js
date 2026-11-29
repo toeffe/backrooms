@@ -19,6 +19,12 @@ export class PlayerController {
 
     this.position = new THREE.Vector3(0, EYE_HEIGHT, 0);
     this.velocity = new THREE.Vector3();
+    this._moveDir = new THREE.Vector3();
+    this._yawAxis = new THREE.Vector3(0, 1, 0);
+    this._look = new THREE.Vector3();
+    this._right = new THREE.Vector3();
+    this._forward = new THREE.Vector3();
+    this._euler = new THREE.Euler(0, 0, 0, 'YXZ');
     this.yaw = 0;
     this.pitch = 0;
 
@@ -32,7 +38,8 @@ export class PlayerController {
     this._swayT = 0;
     this._moving = false;
     this.footstepTimer = 0;
-    this.noiseLevel = 0; // 0..1, consumed by AI hearing
+    this.frozen = false;
+    this.noiseLevel = 0; // 0..1 footstep loudness. Emitted on 'footstep'; nothing reads it yet.
     this.noclip = false;
     this.canRequestLock = true;
     this.sensitivity = 0.0022;
@@ -61,7 +68,7 @@ export class PlayerController {
     this._onKeyDown = (e) => {
       this.keys.add(e.code);
       if (e.code === 'Space') e.preventDefault();
-      if (e.code === 'KeyN' && !e.repeat && window.__BR_DEBUG) this.setNoclip(!this.noclip);
+      if (e.code === 'KeyN' && !e.repeat) this.setNoclip(!this.noclip);
     };
     this._onKeyUp = (e) => this.keys.delete(e.code);
     this.dom.addEventListener('click', this._onClick);
@@ -127,6 +134,7 @@ export class PlayerController {
 
   update(dt) {
     if (!this.locked) { this._applyCamera(); return; }
+    if (this.frozen) { this._applyCamera(); return; }
 
     if (this.noclip) {
       this._updateNoclip(dt);
@@ -148,13 +156,13 @@ export class PlayerController {
 
     let speed = this.crouching ? CROUCH_SPEED : (this.sprinting ? SPRINT_SPEED : WALK_SPEED);
 
-    const moveDir = new THREE.Vector3(strafe, 0, -forward);
+    const moveDir = this._moveDir.set(strafe, 0, -forward);
     const moving = moveDir.lengthSq() > 0;
     this._moving = moving;
     this._swayT += dt * (moving ? 1 : 0.35);
     if (moving) {
       moveDir.normalize();
-      moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw);
+      moveDir.applyAxisAngle(this._yawAxis, this.yaw);
       this.velocity.x = moveDir.x * speed;
       this.velocity.z = moveDir.z * speed;
     } else {
@@ -209,8 +217,9 @@ export class PlayerController {
     const fast = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
     const speed = fast ? 22 : 9;
 
-    const look = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(this.pitch, this.yaw, 0, 'YXZ'));
-    const right = new THREE.Vector3(1, 0, 0).applyEuler(new THREE.Euler(0, this.yaw, 0, 'YXZ'));
+    this._euler.set(this.pitch, this.yaw, 0);
+    const look = this._look.set(0, 0, -1).applyEuler(this._euler);
+    const right = this._right.set(1, 0, 0).applyEuler(this._euler);
     const moving = forward !== 0 || strafe !== 0 || vert !== 0;
     this._moving = moving;
     this._swayT += dt * 0.2;
@@ -243,6 +252,6 @@ export class PlayerController {
   }
 
   getForwardVector() {
-    return new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    return this._forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
   }
 }

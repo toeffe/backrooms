@@ -1,5 +1,15 @@
 import { SeededRandom } from '../core/Random.js';
-import { zoneAt } from './Zones.js';
+import { mixLevelSeed, pickChunkExit, zoneAt } from './Levels.js';
+import { FURNITURE_CAP, decayName, propSize } from './propCatalog.js';
+import { applyLandmarks } from './Landmarks.js';
+import {
+  applyUtilityHeights,
+  placeLayoutRooms,
+  stampColumns,
+  stampPitPockets,
+  stampPipes,
+  stampTrench,
+} from './layouts.js';
 
 // The Backrooms are generated on an infinite grid of "cells". Each cell is
 // CELL_SIZE units wide/deep. A cell is either a room-interior, a wall, a
@@ -124,6 +134,54 @@ function vendingOnWall(room, edge) {
   return { x: fx, y: fy, type: 'vending', rot };
 }
 
+function applyZoneFringe(cells, ceilingHeight, idx, size, zone, cx, cy, seed, levelId) {
+  const fringe = new Float32Array(size * size);
+  const fringeZone = new Array(size * size).fill('');
+  const amount = 0.35;
+  const sample = (ncx, ncy) => {
+    const nz = zoneAt(seed, ncx, ncy, levelId);
+    if (!nz || nz.id === zone.id) return null;
+    const mid = (nz.ceiling.min + nz.ceiling.max) * 0.5;
+    return { id: nz.id, mid };
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (cells[idx(x, y)] !== FLOOR) continue;
+      const edgeX = x === 0 ? -1 : (x === size - 1 ? 1 : 0);
+      const edgeY = y === 0 ? -1 : (y === size - 1 ? 1 : 0);
+      if (!edgeX && !edgeY) continue;
+      const hits = [];
+      if (edgeX) {
+        const hit = sample(cx + edgeX, cy);
+        if (hit) hits.push(hit);
+      }
+      if (edgeY) {
+        const hit = sample(cx, cy + edgeY);
+        if (hit) hits.push(hit);
+      }
+      if (!hits.length) continue;
+      const i = idx(x, y);
+      const cur = ceilingHeight[i];
+      let mid = 0;
+      let pick = hits[0];
+      let best = -1;
+      for (const hit of hits) {
+        mid += hit.mid;
+        const d = Math.abs(hit.mid - cur);
+        if (d >= best) {
+          best = d;
+          pick = hit;
+        }
+      }
+      mid /= hits.length;
+      ceilingHeight[i] = cur + (mid - cur) * amount;
+      fringe[i] = amount;
+      fringeZone[i] = pick.id;
+    }
+  }
+  return { fringe, fringeZone };
+}
+
 function applyZoneCeiling(cells, ceilingHeight, idx, size, zone, rng) {
   const min = zone.ceiling.min;
   const max = zone.ceiling.max;
@@ -201,145 +259,6 @@ function stampDeadPlants(cells, furniture, idx, size, rng, n) {
   }
 }
 
-function stampColumns(cells, idx, size) {
-  const columns = [];
-  for (let y = 3; y <= size - 4; y += 3) {
-    for (let x = 3; x <= size - 4; x += 3) {
-      if (cells[idx(x, y)] !== FLOOR) continue;
-      columns.push({ x, y, hw: 0.42 });
-    }
-  }
-  return columns;
-}
-
-function stampPitPockets(cells, idx, size, rng, n) {
-  const pockets = [];
-  const used = new Set();
-  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
-  let tries = 0;
-  while (pockets.length < n && tries < n * 40) {
-    tries++;
-    const x = rng.int(3, size - 4);
-    const y = rng.int(3, size - 4);
-    const key = `${x},${y}`;
-    if (used.has(key) || cells[idx(x, y)] !== FLOOR) continue;
-    let nFloor = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        if (cells[idx(x + dx, y + dy)] === FLOOR) nFloor++;
-      }
-    }
-    if (nFloor < 8) continue;
-    let near = false;
-    for (const p of pockets) {
-      if (Math.abs(p.x - x) + Math.abs(p.y - y) < 3) {
-        near = true;
-        break;
-      }
-    }
-    if (near) continue;
-    used.add(key);
-    const gash = rng.chance(0.32);
-    const hw = gash ? rng.range(1.55, 1.75) : rng.range(1.15, 1.42);
-    const deep = rng.range(4.4, 6.8);
-    pockets.push({ x, y, hw, deep, gash });
-    if (!gash) continue;
-    const [dx, dy] = rng.pick(dirs);
-    const x2 = x + dx;
-    const y2 = y + dy;
-    if (x2 < 3 || y2 < 3 || x2 > size - 4 || y2 > size - 4) continue;
-    if (cells[idx(x2, y2)] !== FLOOR) continue;
-    const k2 = `${x2},${y2}`;
-    if (used.has(k2)) continue;
-    used.add(k2);
-    pockets.push({ x: x2, y: y2, hw, deep, gash: true });
-  }
-  return pockets;
-}
-
-function applyUtilityHeights(cells, ceilingHeight, idx, size, rooms) {
-  const tall = (x, y) => {
-    for (const r of rooms) {
-      if (r.w * r.d < 18) continue;
-      if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.d) return true;
-    }
-    return false;
-  };
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (cells[idx(x, y)] !== FLOOR) continue;
-      ceilingHeight[idx(x, y)] = tall(x, y) ? 3.2 : 2.2;
-    }
-  }
-}
-
-function stampTrench(cells, idx, size, rng) {
-  const out = [];
-  const axis = rng.chance(0.5) ? 'x' : 'z';
-  for (let attempt = 0; attempt < 8 && out.length < 4; attempt++) {
-    out.length = 0;
-    const fixed = rng.int(3, size - 4);
-    for (let i = 2; i < size - 2; i++) {
-      const x = axis === 'x' ? i : fixed;
-      const y = axis === 'x' ? fixed : i;
-      if (cells[idx(x, y)] === FLOOR) out.push({ x, y, axis });
-    }
-  }
-  return out.length >= 4 ? out : [];
-}
-
-function stampPipes(cells, idx, size, rng) {
-  const pipes = [];
-  const flushRun = (axis, b, run) => {
-    if (run.length < 3) return;
-    pipes.push({
-      kind: 'run',
-      axis,
-      b,
-      a0: run[0],
-      a1: run[run.length - 1],
-      yOff: rng.range(0.16, 0.42),
-      r: rng.range(0.055, 0.1),
-      off: rng.range(-0.35, 0.35),
-    });
-  };
-  for (let k = 0; k < rng.int(3, 5); k++) {
-    const y = rng.int(2, size - 3);
-    let run = [];
-    for (let x = 1; x < size - 1; x++) {
-      if (cells[idx(x, y)] === FLOOR) run.push(x);
-      else {
-        flushRun('x', y, run);
-        run = [];
-      }
-    }
-    flushRun('x', y, run);
-  }
-  for (let k = 0; k < rng.int(2, 4); k++) {
-    const x = rng.int(2, size - 3);
-    let run = [];
-    for (let y = 1; y < size - 1; y++) {
-      if (cells[idx(x, y)] === FLOOR) run.push(y);
-      else {
-        flushRun('z', x, run);
-        run = [];
-      }
-    }
-    flushRun('z', x, run);
-  }
-  let risers = 0;
-  let tries = 0;
-  while (risers < rng.int(2, 4) && tries < 40) {
-    tries++;
-    const x = rng.int(2, size - 3);
-    const y = rng.int(2, size - 3);
-    if (cells[idx(x, y)] !== FLOOR) continue;
-    pipes.push({ kind: 'riser', x, y, r: rng.range(0.05, 0.08) });
-    risers++;
-  }
-  return pipes;
-}
-
 function opensTwoByTwo(cells, idx, size, x, y) {
   const FLOOR_ID = FLOOR;
   for (const [ox, oy] of [[-1, -1], [-1, 0], [0, -1], [0, 0]]) {
@@ -386,12 +305,311 @@ function carveOneWideMaze(cells, ceilingHeight, idx, size, rng) {
   }
 }
 
+const EXIT_DIRS = [
+  { yaw: 0, dx: 0, dy: 1 },
+  { yaw: Math.PI, dx: 0, dy: -1 },
+  { yaw: Math.PI / 2, dx: 1, dy: 0 },
+  { yaw: -Math.PI / 2, dx: -1, dy: 0 },
+];
+
+function placeExitCell(cells, idx, size, columns, pockets, trenches, rng) {
+  const blocked = new Set();
+  for (const c of columns) blocked.add(`${c.x},${c.y}`);
+  for (const p of pockets) blocked.add(`${p.x},${p.y}`);
+  for (const t of trenches) blocked.add(`${t.x},${t.y}`);
+  const mid = size / 2;
+  const candidates = [];
+  for (let y = 1; y < size - 1; y++) {
+    for (let x = 1; x < size - 1; x++) {
+      if (cells[idx(x, y)] !== FLOOR) continue;
+      if (blocked.has(`${x},${y}`)) continue;
+      for (const dir of EXIT_DIRS) {
+        const ax = x + dir.dx;
+        const ay = y + dir.dy;
+        const bx = x - dir.dx;
+        const by = y - dir.dy;
+        if (ax < 0 || ay < 0 || ax >= size || ay >= size) continue;
+        if (bx < 0 || by < 0 || bx >= size || by >= size) continue;
+        if (cells[idx(ax, ay)] === FLOOR) continue;
+        if (cells[idx(bx, by)] !== FLOOR) continue;
+        candidates.push({
+          x, y, yaw: dir.yaw,
+          d: Math.abs(x - mid) + Math.abs(y - mid),
+        });
+        break;
+      }
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => a.d - b.d);
+  const pool = candidates.slice(0, Math.min(8, candidates.length));
+  return rng.pick(pool);
+}
+
+function stampScatteredProps(cells, idx, size, furniture, exits, columns, pockets, trenches, rooms, zone, rng) {
+  const blocked = new Set();
+  for (const c of columns) blocked.add(`${c.x},${c.y}`);
+  for (const p of pockets) blocked.add(`${p.x},${p.y}`);
+  for (const t of trenches) blocked.add(`${t.x},${t.y}`);
+  for (const e of exits) blocked.add(`${e.lx},${e.ly}`);
+  for (const f of furniture) blocked.add(`${Math.floor(f.x)},${Math.floor(f.y)}`);
+  const colAt = new Set(columns.map((c) => `${c.x},${c.y}`));
+
+  const weightedPick = (pool) => {
+    if (!pool.length) return null;
+    let sum = 0;
+    for (const p of pool) sum += Math.max(0, p.weight || 0);
+    if (sum <= 0) return pool[0].id;
+    let t = rng.range(0, sum);
+    for (const p of pool) {
+      t -= Math.max(0, p.weight || 0);
+      if (t <= 0) return p.id;
+    }
+    return pool[pool.length - 1].id;
+  };
+  const propRadius = (type) => (propSize(type) === 'wide' ? 1.05 : 0.62);
+  const isFloorCell = (x, y) => x >= 0 && y >= 0 && x < size && y < size && cells[idx(x, y)] === FLOOR;
+  const faceAt = (x, y) => {
+    const faces = [];
+    const consider = (dx, dy, rot) => {
+      const nx = x + dx;
+      const ny = y + dy;
+      const solid = !isFloorCell(nx, ny) || colAt.has(`${nx},${ny}`);
+      if (solid) faces.push({ dx, dy, rot });
+    };
+    consider(-1, 0, Math.PI / 2);
+    consider(1, 0, -Math.PI / 2);
+    consider(0, -1, Math.PI);
+    consider(0, 1, 0);
+    return faces;
+  };
+
+  const layoutProfile = () => {
+    const clutter = [
+      { id: 'cardboardBoxClosed', weight: 1.1 },
+      { id: 'cardboardBoxOpen', weight: 1.1 },
+      { id: 'trashcan', weight: 0.9 },
+      { id: 'plantSmall1', weight: 1.0 },
+      { id: 'plantSmall2', weight: 1.0 },
+      { id: 'radio', weight: 0.55 },
+      { id: 'speaker', weight: 0.5 },
+      { id: 'lampSquareTable', weight: 0.4 },
+    ];
+    const seating = [
+      { id: 'chair', weight: 1.0 },
+      { id: 'chairCushion', weight: 1.0 },
+      { id: 'chairRounded', weight: 0.75 },
+      { id: 'stoolBar', weight: 0.65 },
+      { id: 'bench', weight: 0.55 },
+    ];
+    const centerPool = [
+      { id: 'table', weight: 1.0 },
+      { id: 'tableRound', weight: 0.65 },
+      { id: 'tableCoffee', weight: 0.85 },
+      { id: 'desk', weight: 0.55 },
+    ];
+    if (zone.layout === 'utility') {
+      return {
+        budget: 8,
+        clusterBudget: 1,
+        minPoisson: 1.7,
+        centerPool: [{ id: 'kitchenCabinet', weight: 0.7 }, { id: 'washer', weight: 0.55 }],
+        wallPool: [...seating, { id: 'valve', weight: 0.7 }, { id: 'kitchenFridgeSmall', weight: 0.45 }],
+        scatterPool: [...clutter, { id: 'valve', weight: 0.35 }],
+        clusters: [{ anchor: 'kitchenCabinet', around: ['stoolBar', 'cardboardBoxClosed'] }],
+      };
+    }
+    if (zone.layout === 'onewide' || zone.layout === 'tight' || zone.layout === 'pits') {
+      return {
+        budget: zone.layout === 'onewide' ? 5 : 7,
+        clusterBudget: 1,
+        minPoisson: 1.9,
+        centerPool: [{ id: 'tableCoffee', weight: 0.8 }, { id: 'sideTable', weight: 0.7 }],
+        wallPool: [...seating, ...clutter],
+        scatterPool: [...clutter, ...seating],
+        clusters: [{ anchor: 'tableCoffee', around: ['chair', 'chairCushion'] }],
+      };
+    }
+    if (zone.layout === 'manila' || zone.layout === 'pillars' || zone.layout === 'open') {
+      return {
+        budget: zone.layout === 'open' ? 10 : 9,
+        clusterBudget: 2,
+        minPoisson: 2.0,
+        centerPool,
+        wallPool: [...seating, { id: 'bookcaseOpen', weight: 0.6 }, { id: 'bookcaseClosed', weight: 0.4 }, { id: 'coatRackStanding', weight: 0.35 }],
+        scatterPool: [...clutter, { id: 'plant', weight: 0.7 }, { id: 'lampRoundFloor', weight: 0.35 }],
+        clusters: [
+          { anchor: 'table', around: ['chair', 'chair', 'chairCushion'] },
+          { anchor: 'tableRound', around: ['chairRounded', 'chair'] },
+        ],
+      };
+    }
+    return {
+      budget: 8,
+      clusterBudget: 1,
+      minPoisson: 1.8,
+      centerPool,
+      wallPool: [...seating, ...clutter],
+      scatterPool: clutter,
+      clusters: [{ anchor: 'tableCoffee', around: ['chair'] }],
+    };
+  };
+
+  const profile = layoutProfile();
+  const walkway = new Set();
+  for (const e of exits) {
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) walkway.add(`${e.lx + ox},${e.ly + oy}`);
+    }
+  }
+
+  const centerCandidates = [];
+  for (const room of rooms) {
+    if (room.w * room.d < 16) continue;
+    const cx = Math.floor(room.x + room.w / 2);
+    const cy = Math.floor(room.y + room.d / 2);
+    if (!isFloorCell(cx, cy)) continue;
+    if (blocked.has(`${cx},${cy}`) || walkway.has(`${cx},${cy}`)) continue;
+    centerCandidates.push({ x: cx, y: cy, face: null, zoneTag: 'center' });
+  }
+
+  const wallCandidates = [];
+  const openCandidates = [];
+  for (let y = 1; y < size - 1; y++) {
+    for (let x = 1; x < size - 1; x++) {
+      const key = `${x},${y}`;
+      if (!isFloorCell(x, y)) continue;
+      if (blocked.has(key) || walkway.has(key)) continue;
+      const faces = faceAt(x, y);
+      if (faces.length) wallCandidates.push({ x, y, face: faces[0], zoneTag: 'wall' });
+      else openCandidates.push({ x, y, face: null, zoneTag: 'open' });
+    }
+  }
+
+  const accepted = [];
+  const occupied = [];
+  const debug = { layout: zone.layout, accepted: [], rejected: [] };
+  const collides = (x, y, type) => {
+    const r = propRadius(type);
+    for (const occ of occupied) {
+      if (Math.hypot(occ.x - x, occ.y - y) < occ.r + r) return true;
+    }
+    return false;
+  };
+  const placeAt = (spot, type, rot = null, push = 0.34) => {
+    const face = spot.face;
+    const px = spot.x + 0.5 + (face ? face.dx * push : 0);
+    const py = spot.y + 0.5 + (face ? face.dy * push : 0);
+    if (collides(px, py, type)) {
+      debug.rejected.push({ x: px, y: py, reason: 'overlap' });
+      return false;
+    }
+    const finalType = zone.decay ? decayName(type) : type;
+    const yaw = rot != null ? rot : (face ? face.rot : rng.range(0, Math.PI * 2));
+    furniture.push({ x: px, y: py, type: finalType, rot: yaw });
+    occupied.push({ x: px, y: py, r: propRadius(type) });
+    accepted.push({ x: spot.x, y: spot.y });
+    blocked.add(`${spot.x},${spot.y}`);
+    debug.accepted.push({ x: px, y: py, type: finalType, zoneTag: spot.zoneTag });
+    return true;
+  };
+  const shuffled = (list) => {
+    const arr = list.slice();
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = rng.int(0, i);
+      const t = arr[i];
+      arr[i] = arr[j];
+      arr[j] = t;
+    }
+    return arr;
+  };
+
+  // Cluster-first: coherent anchor and secondary objects.
+  let clusterCount = 0;
+  for (const center of shuffled(centerCandidates)) {
+    if (clusterCount >= profile.clusterBudget) break;
+    if (furniture.length >= FURNITURE_CAP || furniture.length >= profile.budget) break;
+    const tpl = rng.pick(profile.clusters);
+    if (!tpl) continue;
+    if (!placeAt(center, tpl.anchor, 0, 0)) continue;
+    clusterCount++;
+    const base = rng.range(0, Math.PI * 2);
+    const around = tpl.around || [];
+    for (let i = 0; i < around.length; i++) {
+      if (furniture.length >= FURNITURE_CAP || furniture.length >= profile.budget) break;
+      const a = base + (i / Math.max(1, around.length)) * Math.PI * 2;
+      const tx = Math.round(center.x + Math.sin(a) * 1.1);
+      const ty = Math.round(center.y + Math.cos(a) * 1.1);
+      if (!isFloorCell(tx, ty)) continue;
+      if (blocked.has(`${tx},${ty}`) || walkway.has(`${tx},${ty}`)) continue;
+      const faces = faceAt(tx, ty);
+      const s = { x: tx, y: ty, face: faces[0] || null, zoneTag: 'cluster' };
+      placeAt(s, around[i], s.face ? s.face.rot : base + Math.PI);
+    }
+  }
+
+  // Wall-biased placement for furniture that should align to walls.
+  for (const spot of shuffled(wallCandidates)) {
+    if (furniture.length >= FURNITURE_CAP || furniture.length >= profile.budget) break;
+    const type = weightedPick(profile.wallPool);
+    if (!type) continue;
+    if (propSize(type) === 'wide' && zone.layout !== 'open' && zone.layout !== 'manila' && zone.layout !== 'pillars') continue;
+    placeAt(spot, type, spot.face ? spot.face.rot : null, 0.36);
+  }
+
+  // Poisson-like scatter for organic clutter in open spaces.
+  for (const spot of shuffled(openCandidates)) {
+    if (furniture.length >= FURNITURE_CAP || furniture.length >= profile.budget) break;
+    if (accepted.some((p) => Math.hypot(p.x - spot.x, p.y - spot.y) < profile.minPoisson)) continue;
+    const type = weightedPick(profile.scatterPool);
+    if (!type || propSize(type) === 'wide') continue;
+    placeAt(spot, type, rng.range(0, Math.PI * 2), 0.12);
+  }
+  return debug;
+}
+
+function pickExitYaw(cells, idx, size, x, y) {
+  const opts = [
+    { yaw: 0, dx: 0, dy: 1 },
+    { yaw: Math.PI, dx: 0, dy: -1 },
+    { yaw: Math.PI / 2, dx: 1, dy: 0 },
+    { yaw: -Math.PI / 2, dx: -1, dy: 0 },
+  ];
+  let best = opts[0];
+  let bestScore = -1;
+  for (const o of opts) {
+    const bx = x - o.dx;
+    const by = y - o.dy;
+    const fx = x + o.dx;
+    const fy = y + o.dy;
+    const behindOk = bx >= 0 && by >= 0 && bx < size && by < size && cells[idx(bx, by)] === FLOOR;
+    const aheadFloor = fx >= 0 && fy >= 0 && fx < size && fy < size && cells[idx(fx, fy)] === FLOOR;
+    if (!behindOk) continue;
+    const score = 2 + (aheadFloor ? 0 : 1);
+    if (score > bestScore) {
+      bestScore = score;
+      best = o;
+    }
+  }
+  return best.yaw;
+}
+
 export class LevelGenerator {
-  constructor(seed = 1337) {
-    this.seed = seed;
+  constructor(seed = 1337, levelId = 0) {
+    this.worldSeed = seed >>> 0;
     this.chunks = new Map(); // "cx,cy" -> chunk data
     this.overrides = new Map(); // "gx,gy" -> cell value
     this.layout = null;
+    this.setLevel(levelId, false);
+  }
+
+  setLevel(levelId, clear = true) {
+    this.levelId = Number.isFinite(levelId) ? levelId : 0;
+    this.seed = mixLevelSeed(this.worldSeed, this.levelId);
+    if (clear) {
+      this.chunks.clear();
+      this.overrides.clear();
+    }
   }
 
   chunkKey(cx, cy) { return `${cx},${cy}`; }
@@ -413,7 +631,7 @@ export class LevelGenerator {
     if (this.chunks.has(key)) return this.chunks.get(key);
 
     const rng = new SeededRandom((this.seed ^ (cx * 92821) ^ (cy * 68917)) >>> 0);
-    const zone = zoneAt(this.seed, cx, cy, this.layout);
+    const zone = zoneAt(this.seed, cx, cy, this.levelId);
     const tight = zone.layout === 'tight';
     const manila = zone.layout === 'manila';
     const pillars = zone.layout === 'pillars';
@@ -430,81 +648,7 @@ export class LevelGenerator {
 
     const idx = (x, y) => y * size + x;
 
-    // ---- Rooms: lobby expansive; tight = corridors; halls = one warehouse ----
-    const rooms = [];
-    if (hall) {
-      rooms.push({ x: 1, y: 1, w: size - 2, d: size - 2, h: zone.ceiling.max });
-    }
-    const roomCount = tight ? rng.int(3, 5) : rng.int(5, 9);
-    const attempts = roomCount * 10;
-    for (let a = 0; a < attempts && rooms.length < roomCount && !hall && !onewide; a++) {
-      const kind = rng.next();
-      let w, d;
-      if (tight) {
-        if (kind < 0.22) {
-          w = rng.int(3, 5);
-          d = rng.int(3, 5);
-        } else if (rng.chance(0.5)) {
-          w = rng.int(2, 3);
-          d = rng.int(6, 11);
-        } else {
-          w = rng.int(6, 11);
-          d = rng.int(2, 3);
-        }
-      } else if (pits) {
-        w = rng.int(5, 10);
-        d = rng.int(5, 10);
-      } else if (utility) {
-        if (kind < 0.62) {
-          if (rng.chance(0.5)) {
-            w = rng.int(2, 4);
-            d = rng.int(7, 12);
-          } else {
-            w = rng.int(7, 12);
-            d = rng.int(2, 4);
-          }
-        } else {
-          w = rng.int(4, 7);
-          d = rng.int(4, 7);
-        }
-      } else if (kind < 0.5) {
-        w = rng.int(4, 8);
-        d = rng.int(4, 8);
-      } else if (kind < 0.78) {
-        if (rng.chance(0.5)) {
-          w = rng.int(2, 4);
-          d = rng.int(6, 11);
-        } else {
-          w = rng.int(6, 11);
-          d = rng.int(2, 4);
-        }
-      } else {
-        w = rng.int(2, 3);
-        d = rng.int(2, 3);
-      }
-      if (w >= size - 2 || d >= size - 2) continue;
-      const x = rng.int(1, size - w - 1);
-      const y = rng.int(1, size - d - 1);
-
-      let overlaps = false;
-      for (const r of rooms) {
-        if (x < r.x + r.w + 1 && x + w + 1 > r.x &&
-            y < r.y + r.d + 1 && y + d + 1 > r.y) {
-          overlaps = true;
-          break;
-        }
-      }
-      if (overlaps) continue;
-      rooms.push({ x, y, w, d, h: CEILING_H });
-    }
-
-    while (!hall && !onewide && rooms.length < (tight ? 2 : 3)) {
-      const w = tight ? rng.int(2, 4) : rng.int(4, 6);
-      const d = tight ? rng.int(2, 4) : rng.int(4, 6);
-      const x = rng.int(1, size - w - 1);
-      const y = rng.int(1, size - d - 1);
-      rooms.push({ x, y, w, d, h: CEILING_H });
-    }
+    const rooms = placeLayoutRooms(zone.layout, rng, size, zone.ceiling.max);
 
     // Chunk (0,0) — reliable open starting room
     if (cx === 0 && cy === 0) {
@@ -541,13 +685,15 @@ export class LevelGenerator {
 
       const area = room.w * room.d;
       if (isSpawnRoom) {
-        furniture.push({
-          x: room.x + room.w * 0.5,
-          y: room.y + 0.32,
-          type: 'chair',
-          rot: 0,
-          facingWall: true,
-        });
+        if (this.levelId === 0) {
+          furniture.push({
+            x: room.x + room.w * 0.5,
+            y: room.y + 0.32,
+            type: 'chair',
+            rot: 0,
+            facingWall: true,
+          });
+        }
         continue;
       }
 
@@ -650,6 +796,9 @@ export class LevelGenerator {
 
     applyZoneCeiling(cells, ceilingHeight, idx, size, zone, rng);
     if (utility) applyUtilityHeights(cells, ceilingHeight, idx, size, rooms);
+    const fringeData = applyZoneFringe(
+      cells, ceilingHeight, idx, size, zone, cx, cy, this.seed, this.levelId
+    );
 
     const columns = pillars ? stampColumns(cells, idx, size) : [];
     const pockets = pits ? stampPitPockets(cells, idx, size, rng, rng.int(4, 7)) : [];
@@ -699,6 +848,23 @@ export class LevelGenerator {
     const mold = zone.decay ? stampMold(cells, idx, size, rng) : [];
     if (zone.decay) stampDeadPlants(cells, furniture, idx, size, rng, rng.int(1, 2));
 
+    const exits = [];
+    const spec = pickChunkExit(this.seed, this.levelId, cx, cy);
+    if (spec) {
+      const cell = placeExitCell(cells, idx, size, columns, pockets, trenches, rng);
+      if (cell) {
+        exits.push({
+          lx: cell.x,
+          ly: cell.y,
+          toLevel: spec.toLevel,
+          kind: spec.kind,
+          dir: spec.dir,
+          yaw: cell.yaw != null ? cell.yaw : pickExitYaw(cells, idx, size, cell.x, cell.y),
+        });
+      }
+    }
+    const exitAt = new Set(exits.map((e) => `${e.lx},${e.ly}`));
+
     // Drop-ceiling fluorescent grid — receding trays like the original photo.
     // Meshes only; realtime lights stay in the shared pool of 8.
     const MAX_LIGHTS = 28;
@@ -716,6 +882,7 @@ export class LevelGenerator {
         if (cells[idx(x, y)] !== FLOOR) continue;
         if (columns.some((c) => c.x === x && c.y === y)) continue;
         if (pockets.some((p) => p.x === x && p.y === y)) continue;
+        if (exitAt.has(`${x},${y}`)) continue;
         if (rng.chance(skip)) continue;
         const key = `${x},${y}`;
         const isSpawnDead = key === spawnDeadKey;
@@ -745,12 +912,31 @@ export class LevelGenerator {
       }
     }
 
+    const placementDebug = stampScatteredProps(
+      cells, idx, size, furniture, exits, columns, pockets, trenches, rooms, zone, rng
+    );
+
     const chunk = {
       cx, cy, size, cells, ceilingHeight, furniture, lights, rooms,
       zone, puddles, mold, zoneAlmond, columns, pockets, trenches, pipes,
+      exits, levelId: this.levelId,
+      fringe: fringeData.fringe,
+      fringeZone: fringeData.fringeZone,
+      placementDebug,
     };
+    applyLandmarks(chunk, rng);
     this.chunks.set(key, chunk);
     return chunk;
+  }
+
+  prune(cx, cy, radius = 3, pinKeys = null) {
+    for (const key of [...this.chunks.keys()]) {
+      if (pinKeys && pinKeys.has(key)) continue;
+      const comma = key.indexOf(',');
+      const ccx = Number(key.slice(0, comma));
+      const ccy = Number(key.slice(comma + 1));
+      if (Math.max(Math.abs(ccx - cx), Math.abs(ccy - cy)) > radius) this.chunks.delete(key);
+    }
   }
 
   getCell(gx, gy) {

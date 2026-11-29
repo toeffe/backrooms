@@ -115,10 +115,26 @@ function std(map, normalMap, roughnessMap, extras = {}) {
 /** vColor.r = baked fill from working tubes. Added as light on the surface, not a glow. */
 export function withBake(mat) {
   mat.vertexColors = true;
-  mat.customProgramCacheKey = () => 'brAreaBakeV3';
+  mat.customProgramCacheKey = () => 'brAreaBakeV4';
   mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec3 fringeTint;\nvarying vec3 vFringeTint;'
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvFringeTint = fringeTint;'
+      );
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <color_fragment>', '')
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vFringeTint;'
+      )
+      .replace(
+        '#include <color_fragment>',
+        'diffuseColor.rgb *= vFringeTint;'
+      )
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
@@ -301,6 +317,28 @@ export function buildMaterials() {
         carpet: tintStd(carpet, 0x5a6a52),
         wallpaper: tintStd(wallpaper, 0x7a8468),
         ceiling: tintStd(ceiling, 0x6a7060),
+      },
+      habitable: {
+        carpet: tintStd(carpet, 0x6a6e72),
+        wallpaper: tintStd(wallpaper, 0x8a8e92),
+        ceiling: tintStd(ceiling, 0x9aa0a4),
+        column: withBake(new THREE.MeshStandardMaterial({ color: 0x7a7e82, roughness: 0.9, metalness: 0.06 })),
+      },
+      storage: {
+        carpet: tintStd(carpet, 0x7a7a74),
+        wallpaper: tintStd(wallpaper, 0x9a9688),
+        ceiling: tintStd(ceiling, 0xa8a49a),
+        column: withBake(new THREE.MeshStandardMaterial({ color: 0x8a867c, roughness: 0.88, metalness: 0.05 })),
+      },
+      pipes: {
+        carpet: tintStd(carpet, 0x4a5248),
+        wallpaper: tintStd(wallpaper, 0x5a6258),
+        ceiling: tintStd(ceiling, 0x4a5048),
+      },
+      boiler: {
+        carpet: tintStd(carpet, 0x3a3228),
+        wallpaper: tintStd(wallpaper, 0x4a4238),
+        ceiling: tintStd(ceiling, 0x3a3830),
       },
     },
     column: withBake(new THREE.MeshStandardMaterial({ color: 0xb8a870, roughness: 0.88, metalness: 0.04 })),

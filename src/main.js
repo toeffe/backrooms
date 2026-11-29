@@ -14,6 +14,8 @@ import { AudioSystem } from './audio/AudioSystem.js';
 import { VoiceSystem } from './audio/VoiceSystem.js';
 import { UIController } from './ui/UIController.js';
 import { PitArm } from './entities/PitArm.js';
+import { getLevel } from './world/Levels.js';
+import { preloadProps } from './world/PropLibrary.js';
 
 class Game {
   constructor() {
@@ -26,6 +28,7 @@ class Game {
     this.paused = false;
     this._unsub = [];
     this._zoneId = null;
+    this._transitioning = false;
 
     const params = new URLSearchParams(window.location.search);
     window.__BR_DEBUG = params.get('debug') === '1'
@@ -78,15 +81,30 @@ class Game {
 
   _setupScene() {
     this.scene = new THREE.Scene();
-    const yellow = 0xc4b070;
-    this.scene.background = new THREE.Color(yellow);
-    this.scene.fog = new THREE.FogExp2(yellow, 0.018);
     this.camera = new THREE.PerspectiveCamera(79, window.innerWidth / window.innerHeight, 0.05, 120);
 
     this.ambient = new THREE.AmbientLight(0xd4c078, 0.16);
     this.scene.add(this.ambient);
     this.hemi = new THREE.HemisphereLight(0xf0e0a0, 0x8a7030, 0.18);
     this.scene.add(this.hemi);
+    this._applyLevelAtmosphere(0);
+  }
+
+  _applyLevelAtmosphere(levelId) {
+    const spec = getLevel(levelId);
+    if (!this.scene) return;
+    this.scene.background = new THREE.Color(spec.fog);
+    this.scene.fog = new THREE.FogExp2(spec.fog, spec.fogDensity);
+    this._levelFog = spec.fogDensity;
+    this._fogDensity = spec.fogDensity;
+    this._exposure = 1.1;
+    this.renderer.toneMappingExposure = 1.1;
+    this._atmoTarget = { fogDensity: spec.fogDensity, exposure: 1.1 };
+    if (this.ambient) this.ambient.color.setHex(spec.ambient);
+    if (this.hemi) {
+      this.hemi.color.setHex(spec.hemiSky);
+      this.hemi.groundColor.setHex(spec.hemiGround);
+    }
   }
 
   _onResize() {
@@ -96,21 +114,39 @@ class Game {
   }
 
   startNewGame(seed = Math.floor(Math.random() * 1e9)) {
-    this.paused = false;
-    this.ui.showPause(false);
-    this.ui.showSettings(false);
-    this._teardownIfNeeded();
-    this._buildWorldSystems(seed);
-    this.saveSystem.clear();
-    this.player.teleport(this.world.findSpawn());
-    this._beginOpeningSequence();
+    this._queueBoot(() => {
+      this.paused = false;
+      this.ui.showPause(false);
+      this.ui.showSettings(false);
+      this._teardownIfNeeded();
+      this._buildWorldSystems(seed);
+      this.saveSystem.clear();
+      this._applyLevelAtmosphere(0);
+      this.player.teleport(this.world.findSpawn());
+      this._beginOpeningSequence();
+    });
   }
 
   continueGame() {
     const data = this.saveSystem.load();
     if (!data) return this.startNewGame();
+    this._queueBoot(() => this._continueFrom(data));
+  }
+
+  _queueBoot(run) {
+    this._bootGen = (this._bootGen || 0) + 1;
+    const gen = this._bootGen;
+    preloadProps().then(() => {
+      if (gen !== this._bootGen) return;
+      run();
+    });
+  }
+
+  _continueFrom(data) {
     this._teardownIfNeeded();
     this._buildWorldSystems(data.seed);
+    this.world.switchLevel(data.levelId ?? 0);
+    this._applyLevelAtmosphere(this.world.levelId);
     this.player.position.set(data.pos.x, data.pos.y, data.pos.z);
     this.player.yaw = data.yaw || 0;
     this.player.pitch = data.pitch || 0;
@@ -118,7 +154,7 @@ class Game {
     this.player.crouching = !!data.crouching;
     this.flashlight.battery = data.flashlightBattery ?? 100;
     this.inventory.load(data.inventory || []);
-    if (data.discoveredCells) this.mapSystem.discovered = new Set(data.discoveredCells);
+    if (data.discoveredCells) this.mapSystem.load(data.discoveredCells);
     if (data.camcorder) this.camcorder.load(data.camcorder);
     if (data.removedKeys) this.interactables.removedKeys = new Set(data.removedKeys);
     this.ui.showMenu(false);
@@ -128,6 +164,7 @@ class Game {
     this.ui.fadeIn();
     this.playing = true;
     this.paused = false;
+    this.world.update(this.player.position, 0);
     this.bus.emit('message', 'The rooms are as you left them.');
   }
 
@@ -141,6 +178,8 @@ class Game {
     this._unsub = [];
     this.playing = false;
     this.paused = false;
+    this._transitioning = false;
+    this._riding = false;
     if (this.voice) this.voice.dispose();
     if (this.camcorder) this.camcorder.dispose();
     if (this.entities) {
@@ -156,7 +195,9 @@ class Game {
   _buildWorldSystems(seed) {
     this.seed = seed;
     this._zoneId = null;
+    this._transitioning = false;
     this.world = new World(this.scene, seed);
+    this._applyLevelAtmosphere(0);
     this.player = new PlayerController(this.camera, this.renderer.domElement, this.world, this.bus);
     this.flashlight = new Flashlight(this.camera, this.scene, this.bus);
     this.camcorder = new Camcorder(this.bus, this.scene);
@@ -176,15 +217,23 @@ class Game {
     this.entities = {
       pitArm: new PitArm(this.scene, this.world, this.bus),
     };
+    this._spokenPockets = new Set();
 
     this._on('footstep', (e) => {
       this.audio.footstep(e.position, e.loudness);
     });
-    this._on('pit-reach', (e) => this.audio.pitReach(e.position, e.intensity));
+    this._on('pit-reach', (e) => {
+      this.audio.pitReach(e.position, e.intensity);
+      if (e.pocketKey && !this._spokenPockets.has(e.pocketKey)) {
+        this._spokenPockets.add(e.pocketKey);
+        this.voice?.speak('pocket-linger');
+      }
+    });
     this._on('player-caught', (e) => this._onPlayerCaught(e));
     this._on('battery-pickup', () => {
       this.flashlight.addBattery(35);
       this.bus.emit('message', 'Battery slotted into the flashlight.');
+      this.voice?.speak('pickup:battery');
     });
     this._on('pointerlock', (locked) => {
       if (locked) this.audio.resume();
@@ -421,16 +470,73 @@ class Game {
   }
 
   _tryInteract() {
+    if (this._transitioning || this._riding || this.player?.noclip) return;
+    const cab = this.world.elevatorAt(this.player.position.x, this.player.position.z);
+    if (cab) {
+      this._beginRide(cab);
+      return;
+    }
     const obj = this.interactables.getNearestInteractable(this.player.position);
     if (obj) this.interactables.interact(obj);
+  }
+
+  _beginRide(cab) {
+    if (this._riding || this._transitioning) return;
+    this._riding = true;
+    this.player.frozen = true;
+    this.world.startElevatorClose(this.player.position.x, this.player.position.z);
+    this._rideLeft = 0.45;
+    this._rideTo = cab.toLevel;
+    this._rideFrom = { cx: cab.cx, cy: cab.cy };
+    this.ui.setInteractPrompt(null);
+  }
+
+  _travelToLevel(toId, from) {
+    if (this._transitioning || !this.world) return;
+    if (toId === this.world.levelId) return;
+    this._transitioning = true;
+    this.playing = false;
+    this.player.frozen = true;
+    const dest = getLevel(toId);
+    this.ui.setInteractPrompt(null);
+    if (this.entities?.pitArm) {
+      this.entities.pitArm.reach = 0;
+      if (this.entities.pitArm.root) this.entities.pitArm.root.visible = false;
+    }
+    this.ui.fadeOut(() => {
+      if (!this.world || !this.player) {
+        this._transitioning = false;
+        return;
+      }
+      const fromLevel = this.world.levelId;
+      this.world.switchLevel(toId);
+      this._applyLevelAtmosphere(toId);
+      this._zoneId = null;
+      const door = this.world.findElevatorDoor(fromLevel, from?.cx ?? 0, from?.cy ?? 0);
+      if (door) {
+        this.player.teleport(new THREE.Vector3(door.x, 0, door.z));
+        this.player.yaw = door.yaw;
+        this.player.pitch = 0;
+      } else {
+        this.player.teleport(this.world.findSpawn());
+      }
+      this.player.frozen = false;
+      this.world.update(this.player.position, 0);
+      this.ui.fadeIn();
+      this.playing = true;
+      this._transitioning = false;
+      this.bus.emit('message', dest.label);
+      this._syncZoneHud();
+    });
   }
 
   _autosave() {
     if (!this.playing) return;
     if (!this.player || !this.world) return;
     this.saveSystem.save({
-      version: 3,
+      version: 4,
       seed: this.seed,
+      levelId: this.world.levelId ?? 0,
       pos: { x: this.player.position.x, y: this.player.position.y, z: this.player.position.z },
       yaw: this.player.yaw,
       pitch: this.player.pitch,
@@ -438,7 +544,7 @@ class Game {
       crouching: !!this.player.crouching,
       flashlightBattery: this.flashlight.battery,
       inventory: this.inventory.serialize(),
-      discoveredCells: Array.from(this.mapSystem.discovered),
+      discoveredCells: this.mapSystem.serialize(),
       camcorder: this.camcorder.serialize(),
       removedKeys: Array.from(this.interactables.removedKeys),
     });
@@ -464,6 +570,16 @@ class Game {
       return;
     }
 
+    if (this._riding) {
+      this._rideLeft -= dt;
+      if (this._rideLeft <= 0) {
+        const to = this._rideTo;
+        const from = this._rideFrom;
+        this._riding = false;
+        this._travelToLevel(to, from);
+        return;
+      }
+    }
     this.player.update(dt);
     this.world.update(this.player.position, dt);
     this._syncZoneHud();
@@ -472,9 +588,14 @@ class Game {
     this.interactables.update(dt, this.player.position);
     this.mapSystem.update(this.player.position);
 
-    this.audio.update(this.camera, { dt, zoneId: this._zoneId });
-
     const nearestLight = this.world.nearestWorkingLight(this.player.position);
+    this.audio.update(this.camera, {
+      dt,
+      zoneId: this._zoneId,
+      sprinting: !!this.player.sprinting,
+      lightDist: nearestLight ? nearestLight.dist : null,
+    });
+    this._tickAtmosphere(dt);
     const ctx = {
       dt,
       playerPos: this.player.position,
@@ -496,8 +617,14 @@ class Game {
     this.ui.setFear(this.fear);
     this.ui.updateVitals(this.flashlight.battery, this.player.stamina);
 
-    const nearest = this.interactables.getNearestInteractable(this.player.position);
-    this.ui.setInteractPrompt(nearest ? this._promptLabel(nearest) : null);
+    const cab = !this._riding && !this.player.noclip
+      ? this.world.elevatorAt(this.player.position.x, this.player.position.z)
+      : null;
+    if (cab) this.ui.setInteractPrompt(`E — ${getLevel(cab.toLevel).short}`);
+    else {
+      const nearest = this.interactables.getNearestInteractable(this.player.position);
+      this.ui.setInteractPrompt(nearest ? this._promptLabel(nearest) : null);
+    }
     this.ui.setCrosshairVisible(this.player.locked);
 
     this._autosaveTimer = (this._autosaveTimer || 0) + dt;
@@ -518,6 +645,27 @@ class Game {
     if (id === this._zoneId) return;
     this._zoneId = id;
     this.bus.emit('zone-enter', zone);
+    this.voice?.speak(`zone:${id}`);
+    this._setZoneAtmosphere(zone);
+  }
+
+  _setZoneAtmosphere(zone) {
+    const level = getLevel(this.world?.levelId ?? 0);
+    this._atmoTarget = {
+      fogDensity: zone && zone.fogDensity != null ? zone.fogDensity : level.fogDensity,
+      exposure: zone && zone.exposure != null ? zone.exposure : 1.1,
+    };
+  }
+
+  _tickAtmosphere(dt) {
+    if (!this._atmoTarget || !this.scene?.fog) return;
+    const k = 1 - Math.exp(-2.2 * (dt || 0.016));
+    this._fogDensity = (this._fogDensity ?? this._atmoTarget.fogDensity)
+      + (this._atmoTarget.fogDensity - (this._fogDensity ?? this._atmoTarget.fogDensity)) * k;
+    this._exposure = (this._exposure ?? this._atmoTarget.exposure)
+      + (this._atmoTarget.exposure - (this._exposure ?? this._atmoTarget.exposure)) * k;
+    this.scene.fog.density = this._fogDensity;
+    this.renderer.toneMappingExposure = this._exposure;
   }
 
   _tickDebug(dt) {
@@ -535,10 +683,24 @@ class Game {
     const armBit = arm
       ? `pitArm:${arm.state || '?'} r${(arm.reach || 0).toFixed(2)}`
       : 'pitArm:none';
+    let floors = 0;
+    if (Number.isFinite(cx) && cx !== Infinity) {
+      const chunk = this.world.generator.getChunk(cx, cy);
+      const cells = chunk?.cells;
+      if (cells) {
+        for (let i = 0; i < cells.length; i++) if (cells[i] !== WALL) floors++;
+      }
+    }
+    const world = this.world;
     el.textContent = [
+      `level ${world.levelId ?? 0}`,
       `zone ${this._zoneId || '?'}`,
       `sta ${this.player.stamina.toFixed(0)}`,
       `chunk ${cx},${cy}`,
+      `floors ${floors}`,
+      `pending ${world._pendingChunks.length}`,
+      `cache ${world.generator.chunks.size}`,
+      `mesh ${world.lastComputeMs.toFixed(1)}/${world.lastUploadMs.toFixed(1)}ms`,
       armBit,
     ].join(' · ');
     el.classList.add('show');

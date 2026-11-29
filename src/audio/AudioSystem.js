@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getZone } from '../world/Zones.js';
 
 // Fluorescent hum-buzz bed + spatial one-shots.
 
@@ -93,33 +94,23 @@ export class AudioSystem {
     this._syncListener();
 
     const now = this.ctx.currentTime;
-    const chasing = !!opts.chasing;
-    const houndNear = !!opts.houndNear || chasing;
     const zoneId = opts.zoneId;
-    let target = this._bedDefault;
-    let whine = this._whineDefault;
+    const profile = (getZone(zoneId).audio) || { bed: this._bedDefault, whine: this._whineDefault };
+    let target = profile.bed;
+    let whine = profile.whine;
     if (this._silenceUntil > now) {
       target = 0.002;
       whine = 0.02;
-    } else if (chasing) {
-      target = 0.001;
-      whine = 0.015;
-    } else if (houndNear) {
-      target = 0.008;
-      whine = 0.04;
-    } else if (zoneId === 'utility') {
-      target = 0.2;
-      whine = 0.48;
-    } else if (zoneId === 'lightsOut' || zoneId === 'tightHalls') {
-      target = 0.04;
-      whine = 0.045;
+    } else {
+      if (opts.sprinting) target *= 1.08;
+      if (opts.lightDist != null && opts.lightDist < 6) target *= 0.9;
     }
     this._bedTarget = target;
     this.bedGain.gain.setTargetAtTime(target, now, 0.08);
     if (this.whineGain) this.whineGain.gain.setTargetAtTime(whine, now, 0.12);
 
     this._tickTimer -= opts.dt || 0.016;
-    if (this._tickTimer <= 0 && !houndNear && this._silenceUntil <= now) {
+    if (this._tickTimer <= 0 && this._silenceUntil <= now) {
       this._tickTimer = 9 + Math.random() * 18;
       this._playTick();
     }
@@ -225,43 +216,6 @@ export class AudioSystem {
       gain.gain.value = 0.15 * loudness;
       src.connect(filter).connect(gain).connect(out);
       src.start();
-    });
-  }
-
-  houndSound(position, type = 'growl', intensity = 0.5) {
-    if (type === 'wrong-step') {
-      this._stepAt(position, 0.4 * intensity, 'tile');
-      return;
-    }
-    this._playAt(position, (out) => {
-      const t0 = this.ctx.currentTime;
-      if (type === 'breath' || type === 'scrape') {
-        const buf = this._noiseBurst(type === 'breath' ? 0.45 : 0.22);
-        const src = this.ctx.createBufferSource();
-        src.buffer = buf;
-        const filt = this.ctx.createBiquadFilter();
-        filt.type = type === 'breath' ? 'lowpass' : 'bandpass';
-        filt.frequency.value = type === 'breath' ? 500 : 1400;
-        filt.Q.value = type === 'scrape' ? 4 : 0.8;
-        const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.0001, t0);
-        g.gain.exponentialRampToValueAtTime(0.18 * intensity, t0 + 0.04);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0 + (type === 'breath' ? 0.5 : 0.25));
-        src.connect(filt).connect(g).connect(out);
-        src.start();
-        return;
-      }
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sawtooth';
-      osc.frequency.value = type === 'snarl' ? 90 : 60;
-      const g = this.ctx.createGain();
-      const dur = type === 'snarl' ? 0.35 : 0.6;
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.22 * intensity, t0 + 0.05);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      osc.connect(g).connect(out);
-      osc.start();
-      osc.stop(t0 + dur + 0.05);
     });
   }
 

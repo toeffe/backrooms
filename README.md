@@ -1,4 +1,4 @@
-# THE BACKROOMS — Level 0 (sandbox)
+# THE BACKROOMS — Levels 0–2 (sandbox)
 
 A browser first-person liminal exploration sandbox. Three.js, procedural
 geometry and textures, WebAudio. No build step, no extra libraries.
@@ -21,11 +21,11 @@ Open the printed URL. **NEW GAME**, then click the view to lock the mouse.
 
 Offline: `vendor/` is included (Three.js r160). No CDN required for the engine.
 
-Add `?debug=1` to the URL for noclip (`N`) and a small debug HUD.
+Add `?debug=1` to the URL for a small debug HUD (zone, level, chunk).
 Add `?seed=12345` so **NEW GAME** uses that seed.
 
-Saves use localStorage key `backrooms_save_v1` with payload `version: 3`.
-Older story saves still load position/items; story fields are ignored.
+Saves use localStorage key `backrooms_save_v1` with payload `version: 4`.
+Older saves still load; missing `levelId` is treated as Level 0.
 
 ## Controls
 
@@ -35,25 +35,32 @@ Older story saves still load position/items; story fields are ignored.
 | Mouse | Look |
 | `Shift` | Sprint |
 | `C` | Crouch |
-| `E` | Interact (batteries) |
+| `E` | Pick up a battery, or ride an elevator |
 | `F` | Flashlight |
 | `V` | Camcorder |
 | `Tab` | Inventory |
 | `M` | Map |
 | `Esc` | Pause (closes inventory / map first) |
-| `N` | Noclip fly — **debug only** (`?debug=1`). Space up, Ctrl down, Shift faster |
+| `N` | Noclip fly. Space up, Ctrl down, Shift faster |
 
 ## What is here
 
-Walk the maze. Zones still change the halls (Lights-Out, Manila, Pillar Hall,
-Tight Halls, Pit Pockets, Utility). Floor holes in Pit Pockets can grab you.
-Batteries refill the flashlight. Record if you want. That is the loop.
+Walk the maze. Zones still change the halls on **Level 0** (Lights-Out, Manila,
+Pillar Hall, Tight Halls, Pit Pockets, Utility). Elevators are set into a wall near spawn and go to
+**Level 1** (warehouse) and **Level 2** (pipes). Step inside and press `E`.
+The doors close, then you arrive outside the cab on the other floor. Walking
+past one does not change floors. Every level links to the other two. Floor
+holes in Pit Pockets can grab you. Batteries refill the flashlight. Record if
+you want.
+
+Chairs, desks, sofas, shelves, lamps, boxes, screens, and appliances are Kenney models (CC0), each in a few colors. Dead plants are the same pots darkened.
+You cannot walk through them. A missing model file falls back to a plain box.
+Packs: Furniture Kit, Mini Arcade, Factory Kit — https://kenney.nl
 
 ## Graphics
 
 Mono-yellow Level 0: chevron wallpaper, moist yellow carpet, T-bar acoustic
-ceiling, recessed fluorescent **grid**. Rooms are almost empty (one wrong chair
-at spawn; rare dead vending). **Lights-Out** pockets (~2×2 chunks): tighter
+ceiling, recessed fluorescent **grid**. Rooms keep a scatter of furniture along the walls, and the same mesh shows up in mustard, olive, and dark finishes. **Lights-Out** pockets (~2×2 chunks): tighter
 halls, sagging 2.15–2.45 m ceilings, dead fixtures, puddles, mold.
 **Manila Room**: one tall (~5.5 m) pale hall, dry, table. **Pillar Hall**:
 warehouse floor, ~7.5 m ceiling, column grid, dry. **Tight Halls**: 1-cell
@@ -71,11 +78,16 @@ Default audio is fluorescent **hum-buzz** (60/120 Hz + high whine).
 
 Drop files at `assets/voice/<id>.mp3` and register them in
 `src/audio/VoiceSystem.js` (`VOICE_LINES`). Missing files fail silently.
-The registry ships empty.
+The registry ships empty. These ids are already spoken and no-op until
+you register them: `zone:<zoneId>` on zone enter, `pocket-linger` the
+first time a pit pocket reaches, `pickup:battery` on battery pickup.
 
 ## Performance
 
 - 3×3 chunk stream, at most one chunk meshed per frame
+- Chunk meshes build on a module worker when the browser allows it, and on the main thread if that worker fails
+- Generated chunk data is kept for a 7×7 around you (Chebyshev radius 3), including anything still loaded or waiting to mesh
+- `?debug=1` also shows floor-cell count, pending chunks, cached chunks, and mesh compute/upload milliseconds
 - Camcorder grain is low-res and throttled (~10 Hz)
 
 ## Architecture
@@ -83,7 +95,7 @@ The registry ships empty.
 ```
 src/
   core/            Random, EventBus, PlayerController
-  world/           LevelGenerator, ChunkMesher, Materials, World, Zones
+  world/           LevelGenerator, ChunkMesher, Materials, World, Zones, Levels
   entities/        Entity, PitArm
   systems/         Flashlight, Camcorder, Inventory, Interactables,
                    MapSystem, SaveSystem, Settings
@@ -92,4 +104,4 @@ src/
   main.js          Loop + wiring
 ```
 
-Sandbox leftovers: no bundled voice mp3s; no story; no Level 1.
+Sandbox leftovers: no bundled voice mp3s; no story.

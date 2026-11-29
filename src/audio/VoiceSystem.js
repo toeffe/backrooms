@@ -3,7 +3,12 @@
  *
  * Drop files under:  assets/voice/<id>.mp3
  * Register them in VOICE_LINES below (or call register()).
- * Missing files fail silently.
+ * Missing files fail silently. Unregistered ids return without a warning.
+ *
+ * Triggers that already call speak() and no-op while VOICE_LINES is empty:
+ *   zone:<zoneId>     on zone enter
+ *   pocket-linger     the first time a pit pocket reaches
+ *   pickup:battery    when a battery is picked up
  */
 export const VOICE_LINES = {};
 

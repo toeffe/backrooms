@@ -3,6 +3,10 @@ import { CELL_SIZE, CHUNK_CELLS, FLOOR, WALL } from '../world/LevelGenerator.js'
 import { withBake } from '../world/Materials.js';
 
 const INTERACT_RANGE = 2.4;
+const NO_BATTERY_ZONES = new Set([
+  'manila', 'pillarHall', 'tightHalls', 'pitPockets', 'utility',
+  'habitable', 'storage', 'pipes', 'boiler',
+]);
 
 export class Interactables {
   constructor(scene, world, bus, inventory) {
@@ -45,6 +49,14 @@ export class Interactables {
     this.objects.push(obj);
   }
 
+  _chunkKey(cx, cy) {
+    return `${this.world.levelId ?? 0}:${cx},${cy}`;
+  }
+
+  _itemKey(gx, gy) {
+    return `${this.world.levelId ?? 0}:${gx},${gy}`;
+  }
+
   clearChunk(cx, cy) {
     const keep = [];
     for (const o of this.objects) {
@@ -59,19 +71,17 @@ export class Interactables {
       }
     }
     this.objects = keep;
-    this.spawnedChunks.delete(`${cx},${cy}`);
+    this.spawnedChunks.delete(this._chunkKey(cx, cy));
   }
 
   populateChunk(chunk, chunkCx, chunkCy) {
-    const key = `${chunkCx},${chunkCy}`;
+    const key = this._chunkKey(chunkCx, chunkCy);
     if (this.spawnedChunks.has(key)) return;
     this.spawnedChunks.add(key);
     this._placingCx = chunkCx;
     this._placingCy = chunkCy;
 
-    if (chunk.zone?.id === 'manila' || chunk.zone?.id === 'pillarHall'
-      || chunk.zone?.id === 'tightHalls' || chunk.zone?.id === 'pitPockets'
-      || chunk.zone?.id === 'utility') return;
+    if (NO_BATTERY_ZONES.has(chunk.zone?.id)) return;
 
     const originX = chunkCx * CHUNK_CELLS * CELL_SIZE;
     const originZ = chunkCy * CHUNK_CELLS * CELL_SIZE;
@@ -84,7 +94,7 @@ export class Interactables {
     const worldZ = originZ + cell.y * CELL_SIZE + CELL_SIZE / 2;
     const gx = Math.floor(worldX / CELL_SIZE);
     const gy = Math.floor(worldZ / CELL_SIZE);
-    if (this.removedKeys.has(`${gx},${gy}`)) return;
+    if (this.removedKeys.has(this._itemKey(gx, gy))) return;
 
     const mesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.06, 0.06, 0.22, 8),
@@ -145,14 +155,14 @@ export class Interactables {
       this.inventory.add('battery');
       obj.mesh.visible = false;
       obj.taken = true;
-      this.removedKeys.add(`${obj.gx},${obj.gy}`);
+      this.removedKeys.add(this._itemKey(obj.gx, obj.gy));
       this.bus.emit('pickup-taken', { gx: obj.gx, gy: obj.gy, type: 'battery' });
       return;
     }
     this.inventory.add(obj.defKey);
     obj.mesh.visible = false;
     obj.taken = true;
-    this.removedKeys.add(`${obj.gx},${obj.gy}`);
+    this.removedKeys.add(this._itemKey(obj.gx, obj.gy));
     this.bus.emit('pickup-taken', { gx: obj.gx, gy: obj.gy, type: obj.defKey });
   }
 }

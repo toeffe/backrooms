@@ -1,5 +1,5 @@
 const SAVE_KEY = 'backrooms_save_v1';
-const SAVE_VERSION = 3;
+const SAVE_VERSION = 4;
 
 export class SaveSystem {
   hasSave() {
@@ -41,6 +41,18 @@ export class SaveSystem {
       delete data.director;
       delete data.foundNoteIds;
     }
+    if (version < 4) {
+      if (data.levelId == null) data.levelId = 0;
+      if (Array.isArray(data.discoveredCells)) {
+        data.discoveredCells = { '0': data.discoveredCells };
+      }
+      if (Array.isArray(data.removedKeys)) {
+        data.removedKeys = data.removedKeys.map((k) => (
+          typeof k === 'string' && k.includes(':') ? k : `0:${k}`
+        ));
+      }
+    }
+    if (data.levelId == null) data.levelId = 0;
     data.version = SAVE_VERSION;
     return data;
   }
